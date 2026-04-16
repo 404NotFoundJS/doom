@@ -173,7 +173,7 @@
 ;;;; GPTel — Gemini backend with auth-source API key
 (after! gptel
   (setq
-   gptel-model 'gemini-3.1-flash-lite-preview
+   gptel-model 'gemini-pro-latest
    gptel-backend (gptel-make-gemini "Gemini"
                    :key (lambda ()
                           (require 'auth-source)
