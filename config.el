@@ -1,100 +1,78 @@
 ;;; $DOOMDIR/config.el -*- lexical-binding: t; -*-
 
 ;;;; User Information
-;; Some functionality uses this to identify you, e.g. GPG configuration, email
-;; clients, file templates and snippets. It is optional.
 (setq user-full-name "Jeremy Shi"
       user-mail-address "jeremyshijj@proton.me")
 
 ;;;; Environment Setup
-;; Ensure environment variables are loaded for daemonized Emacs
+;; Load shell env vars into daemon (PATH, etc.)
 (after! exec-path-from-shell
   (when (daemonp)
-    exec-path-from-shell-initialize))
+    (exec-path-from-shell-initialize)))
 
-;; Use POSIX shell (bash)
+;; Force POSIX shell for compatibility
 (setq shell-file-name (executable-find "bash"))
 
-;;;; Appearance (Theme, Fonts, Modeline, Splash, Icons)
-;;; Theme
+;;;; Appearance
 (setq doom-theme 'gruvbox-dark-soft)
 
-;;; Fonts
-(setq doom-font (font-spec :family "Aporetic Sans Mono" :size 16)
-      doom-variable-pitch-font (font-spec :family "Aporetic Serif" :size 16))
+(setq doom-font (font-spec :family "Aporetic Serif Mono" :size 16)
+      doom-variable-pitch-font (font-spec :family "Aporetic Sans" :size 16))
 
-;;; Modeline
 (after! doom-modeline
-  (setq doom-modeline-major-mode-icon t)
-  (setq doom-modeline-buffer-encoding t)
-  (setq doom-modeline-indent-info t)
-  (setq doom-modeline-height 25)
-  (setq doom-modeline-time-icon nil)
-  (setq doom-modeline-bar-width 4)
-  (setq doom-modeline-window-width-limit nil)
+  (setq doom-modeline-major-mode-icon t
+        doom-modeline-buffer-encoding t
+        doom-modeline-indent-info t
+        doom-modeline-height 25
+        doom-modeline-time-icon nil
+        doom-modeline-bar-width 4
+        doom-modeline-window-width-limit nil)
   (custom-set-faces
    '(mode-line-active ((t (:family "Aporetic Serif" :height 1.0))))
    '(mode-line-inactive ((t (:family "Aporetic Serif" :height 1.0))))))
 
-;;; Splash Screen
 (setq fancy-splash-image (concat doom-user-dir "blackhole-lines.svg"))
-
-;;; Treemacs Theme
 (setq doom-themes-treemacs-theme "doom-colors")
 
-
-;;;; Core Editor Behavior & UI
-;;; Line Numbers
+;;;; Core Editor
 (setq display-line-numbers-type t)
 
-;;; Time Display in Modeline
 (setq display-time-format "%k:%M %D"
       display-time-default-load-average nil)
 (display-time-mode t)
 
-;;; Completion Behavior
+;; Case-insensitive completion everywhere
 (setq read-file-name-completion-ignore-case t
       read-buffer-completion-ignore-case t
       completion-ignore-case t)
 
-;;; Default Indentation
 (setq-default tab-width 2
-              c-default-style "gnu") ; For C-like modes
+              c-default-style "gnu")
 
-;;; Evil Mode
-(setq evil-want-minibuffer t) ;; Enable minibuffer interaction in evil-mode
-
-;;; PDF Viewing
-(setq doc-view-mupdf-use-svg t) ;; PDF viewing quality (use SVG backend for MuPDF)
-
-;;; Enable auto-mode-plus
-
-;;; Treemacs Behavior
+;; Evil in minibuffer (e.g. for ex commands)
+(setq evil-want-minibuffer t)
+;; SVG backend for sharper PDF rendering
+(setq doc-view-mupdf-use-svg t)
 (setq treemacs-git-mode 'deferred)
 
-;;; Window & Workspace Management (Persp-mode)
-;; Avoid creating new workspace for new frame
+;; Reuse current workspace for new emacsclient frames
 (after! persp-mode
   (setq persp-emacsclient-init-frame-behaviour-override
         `(+workspace-current-name)))
 
-
-;;;; Org Mode Configuration
+;;;; Org Mode
 (setq org-directory "~/org/")
 
-;;; Org Mode Hooks (Appearance and Behavior)
 (add-hook! 'org-mode-hook
            #'variable-pitch-mode
            #'visual-line-mode
            #'org-fragtog-mode)
 
-;;; Org LaTeX Preview
 (after! org
-  ;; (plist-put org-format-latex-options :scale 0.6) ; Example if needed
-  (setq org-preview-latex-default-process 'dvisvgm)
-  (setq org-startup-with-latex-preview t))
+  (setq org-preview-latex-default-process 'dvisvgm
+        org-startup-with-latex-preview t))
 
-;;; Org Mode Font Faces (ensure code blocks use fixed-pitch)
+;; Fixed-pitch faces for code/tables in variable-pitch org buffers
 (custom-theme-set-faces
  'user
  '(org-block ((t (:inherit fixed-pitch))))
@@ -113,28 +91,24 @@
  '(org-block-begin-line ((t (:inherit (shadow fixed-pitch)))))
  '(org-block-end-line ((t (:inherit (shadow fixed-pitch))))))
 
-;;; Org Babel Languages
 (org-babel-do-load-languages 'org-babel-load-languages
                              '((prolog . t)))
 
-;;; Org LaTeX Export (using engrave-faces)
+;; Syntax-highlighted LaTeX export via engrave-faces
 (use-package! engrave-faces-latex
   :after ox-latex)
 (setq org-latex-src-block-backend 'engraved
       org-latex-engraved-theme 'modus-operandi)
 
+;;;; Languages
 
-;;;; Language Specific Configurations
-
-;;; General Text Mode
-;; Auto-fill, excluding org-mode (which has visual-line-mode)
+;; Auto-fill in text modes (except org, which uses visual-line-mode)
 (add-hook! 'text-mode-hook
   (lambda ()
     (unless (derived-mode-p 'org-mode)
       (auto-fill-mode t))))
 
-;;; Python
-;; Use yapf to format python code instead of LSP default
+;;; Python — use yapf instead of LSP formatter
 (setq-hook! 'python-mode-hook +format-with-lsp-mode nil)
 (after! python
   (setq-default python-indent-offset 2)
@@ -142,7 +116,7 @@
                           "--style={based_on_style: pep8, indent_width: 2}")
     :modes '(python-mode python-ts-mode)))
 
-;;; Java
+;;; Java — manual jdtls client registration
 (after! lsp-mode
   (add-to-list 'lsp-language-id-configuration '(java-mode . "java"))
   (lsp-register-client
@@ -152,26 +126,19 @@
 (after! java
   +format-with-lsp-mode)
 
-;;; OCaml
+;;; OCaml — opam site-lisp for tuareg/merlin
 (add-to-list 'load-path "/home/jeremy/.opam/default/share/emacs/site-lisp")
 
-;;; LaTeX / AUCTeX
-;; Reset major mode remaps to default to fix potential AUCTeX issues
+;;; LaTeX — reset mode remaps to fix AUCTeX conflicts
 (setq major-mode-remap-alist major-mode-remap-defaults)
 
-
-;;;; Language Server Protocol (LSP)
-;;; LSP UI
+;;;; LSP
 (setq lsp-headerline-breadcrumb-enable t)
-
-;;; LSP Performance
+;; Performance: plists and larger read buffer for lsp-mode
 (setenv "LSP_USE_PLISTS" "true")
-(setq read-process-output-max (* 1024 1024)) ;; Increase read limit to 1MB
+(setq read-process-output-max (* 1024 1024))
 
-;;; LSP Booster (requires external `emacs-lsp-booster` binary)
-;; Ensure json is required earlier or where lsp-booster is defined if it's not implicitly loaded
-;; (require 'json) ; Might be needed if not loaded by lsp-mode or other packages by this point
-
+;;; LSP Booster — emacs-lsp-booster intercepts JSON for faster parsing
 (defun lsp-booster--advice-json-parse (old-fn &rest args)
   "Try to parse bytecode instead of json."
   (or
@@ -180,7 +147,7 @@
        (when (byte-code-function-p bytecode)
          (funcall bytecode))))
    (apply old-fn args)))
-(advice-add (if (progn (require 'json) ; Ensure json is available for this check
+(advice-add (if (progn (require 'json)
                        (fboundp 'json-parse-buffer))
                 'json-parse-buffer
               'json-read)
@@ -190,25 +157,23 @@
 (defun lsp-booster--advice-final-command (old-fn cmd &optional test?)
   "Prepend emacs-lsp-booster command to lsp CMD."
   (let ((orig-result (funcall old-fn cmd test?)))
-    (if (and (not test?)                             ;; for check lsp-server-present?
-             (not (file-remote-p default-directory)) ;; see lsp-resolve-final-command, it would add extra shell wrapper
-             lsp-use-plists                          ;; Make sure plists are enabled if using booster
-             (not (functionp 'json-rpc-connection))  ;; native json-rpc not supported by booster
+    (if (and (not test?)
+             (not (file-remote-p default-directory))
+             lsp-use-plists
+             (not (functionp 'json-rpc-connection))
              (executable-find "emacs-lsp-booster"))
         (progn
-          (when-let ((command-from-exec-path (executable-find (car orig-result))))  ;; resolve command from exec-path (in case not found in $PATH)
+          (when-let ((command-from-exec-path (executable-find (car orig-result))))
             (setcar orig-result command-from-exec-path))
           (message "Using emacs-lsp-booster for %s!" orig-result)
           (cons "emacs-lsp-booster" orig-result))
       orig-result)))
 (advice-add 'lsp-resolve-final-command :around #'lsp-booster--advice-final-command)
 
-
-;;;; AI & Completion Tools
-;;; GPTel
+;;;; GPTel — Gemini backend with auth-source API key
 (after! gptel
-  :config
   (setq
+   gptel-model 'gemini-3.1-flash-lite-preview
    gptel-backend (gptel-make-gemini "Gemini"
                    :key (lambda ()
                           (require 'auth-source)
@@ -218,63 +183,122 @@
    gptel-default-mode 'org-mode
    gptel-include-reasoning nil))
 
-;;;; External Tools & System Integrations
+;;;; External Tools
 
-;;; Apheleia (Formatter Runner)
+;; Apheleia: run formatters locally even for remote files
 (setq apheleia-remote-algorithm 'local)
 
-;;; Emacs Everywhere (Hyprland Support)
-(setq emacs-everywhere-window-focus-command
-      (list "hyprctl" "dispatch" "focuswindow" "address:%w"))
-(setq emacs-everywhere-app-info-function
-      #'emacs-everywhere--app-info-linux-hyprland)
+;;; Emacs Everywhere (Niri/Wayland)
+(after! emacs-everywhere
+  (require 'ox-gfm)
 
-(require 'json) ; Ensure json library is loaded for the function below
-(defun emacs-everywhere--app-info-linux-hyprland ()
-  "Return information on the current active window, on a Linux Hyprland session."
-  (let* ((json-string (emacs-everywhere--call "hyprctl" "-j" "activewindow"))
-         (json-object (json-read-from-string json-string))
-         (window-id (cdr (assoc 'address json-object)))
-         (app-name (cdr (assoc 'class json-object)))
-         (window-title (cdr (assoc 'title json-object)))
-         (window-geometry (list (aref (cdr (assoc 'at json-object)) 0)
-                                (aref (cdr (assoc 'at json-object)) 1)
-                                (aref (cdr (assoc 'size json-object)) 0)
-                                (aref (cdr (assoc 'size json-object)) 1))))
-    (make-emacs-everywhere-app
-     :id window-id
-     :class app-name
-     :title window-title
-     :geometry window-geometry)))
+  (setq emacs-everywhere-frame-parameters
+        '((name . "emacs-everywhere")
+          (fullscreen . nil)
+          (width . 120)
+          (height . 60)))
 
-;;; Clipboard Integration (TUI Wayland)
-(when (and (not window-system) ; In TUI
-           (executable-find "wl-copy")
-           (executable-find "wl-paste"))
-  (setq wl-copy-process nil)
-  (defun wl-copy (text)
-    (setq wl-copy-process (make-process :name "wl-copy"
-                                        :buffer nil
-                                        :command '("wl-copy" "-f" "-n")
-                                        :connection-type 'pipe
-                                        :noquery t))
-    (process-send-string wl-copy-process text)
-    (process-send-eof wl-copy-process))
-  (setq interprogram-cut-function 'wl-copy))
+  ;; Niri IPC
+  (defun my-emacs-everywhere/update-niri-socket ()
+    "Find and set NIRI_SOCKET (changes between sessions)."
+    (let* ((rundir (format "/run/user/%d/" (user-uid)))
+           (sockets (when (file-directory-p rundir)
+                      (directory-files rundir nil "^niri.*sock$" t)))
+           (socket-file (when (consp sockets) (concat rundir (car sockets)))))
+      (if socket-file
+          (setenv "NIRI_SOCKET" socket-file)
+        (message "[emacs-everywhere] Could not find an active niri socket"))))
+
+  (defun emacs-everywhere--app-info-linux-niri ()
+    "Return info on the focused window via niri IPC."
+    (require 'json)
+    (my-emacs-everywhere/update-niri-socket)
+    (let* ((json-raw (emacs-everywhere--call "niri" "msg" "-j" "focused-window"))
+           (is-err (string-prefix-p "Error" json-raw)))
+      (if is-err
+          (error "[emacs-everywhere] %s (NIRI_SOCKET=%s)" json-raw (getenv "NIRI_SOCKET"))
+        (let-alist (json-read-from-string json-raw)
+          (make-emacs-everywhere-app
+           :id (if (numberp .id) (number-to-string .id) .id)
+           :class .app_id :title .title :geometry nil)))))
+
+  (setq emacs-everywhere-system-configs
+        (append emacs-everywhere-system-configs
+                '(((wayland . niri)
+                   :copy-command ("sh" "-c" "wl-copy < %f")
+                   :focus-command ("niri" "msg" "action" "focus-window" "--id" "%w")
+                   :info-function emacs-everywhere--app-info-linux-niri))))
+
+  ;; ZZ: call finish directly (evil-save-and-close destroys frame before paste)
+  (map! :map emacs-everywhere-mode-map :n "ZZ" #'emacs-everywhere-finish)
+
+  ;; Paste: sleep for async focus transfer before wtype fires
+  (defadvice! my/emacs-everywhere-niri-paste-a (&rest _)
+    :after #'emacs-everywhere--configure-system
+    (when (equal (emacs-everywhere--system-compositor) '(wayland . niri))
+      (setq emacs-everywhere--paste-command
+            '("sh" "-c" "sleep 0.15 && wtype -M ctrl -k v -m ctrl"))))
+
+  ;; Empty buffer: Ctrl+A BackSpace (wl-copy can't copy empty)
+  (defadvice! my/emacs-everywhere-empty-buffer-a (oldfn &optional abort)
+    :around #'emacs-everywhere-finish
+    (if (and emacs-everywhere-mode (not abort)
+             (not (equal emacs-everywhere--contents (buffer-string)))
+             (string-empty-p (buffer-string)))
+        (let ((emacs-everywhere--paste-command
+               '("sh" "-c" "sleep 0.15 && wtype -M ctrl -k a -m ctrl && wtype -k BackSpace")))
+          (funcall oldfn abort))
+      (funcall oldfn abort)))
+
+  ;; Selection: Ctrl+A Ctrl+C before frame opens, save/restore clipboard
+  (defvar my/emacs-everywhere--grabbed-text nil)
+
+  (defadvice! my/emacs-everywhere-grab-input-a (oldfn &rest args)
+    :around #'emacs-everywhere
+    (setq my/emacs-everywhere--grabbed-text nil)
+    (when (equal (emacs-everywhere--system-compositor) '(wayland . niri))
+      (let ((saved (with-temp-buffer
+                     (when (zerop (call-process "wl-paste" nil '(t nil) nil "--no-newline"))
+                       (buffer-string)))))
+        (call-process "wl-copy" nil nil nil "--clear")
+        (call-process "wtype" nil nil nil "-M" "ctrl" "-k" "a" "-m" "ctrl")
+        (sleep-for 0.05)
+        (call-process "wtype" nil nil nil "-M" "ctrl" "-k" "c" "-m" "ctrl")
+        (sleep-for 0.1)
+        (setq my/emacs-everywhere--grabbed-text
+              (with-temp-buffer
+                (when (zerop (call-process "wl-paste" nil '(t nil) nil "--no-newline"))
+                  (buffer-string))))
+        (if (and saved (not (string-empty-p saved)))
+            (with-temp-buffer
+              (insert saved)
+              (call-process-region (point-min) (point-max) "wl-copy" nil nil nil))
+          (call-process "wl-copy" nil nil nil "--clear"))))
+    (apply oldfn args))
+
+  (defun my/emacs-everywhere-insert-selection ()
+    "Insert grabbed text on Wayland, or PRIMARY on X11."
+    (pcase (car (emacs-everywhere--system-compositor))
+      ('wayland
+       (when (and my/emacs-everywhere--grabbed-text
+                  (not (string-empty-p my/emacs-everywhere--grabbed-text)))
+         (insert my/emacs-everywhere--grabbed-text)))
+      (_ (when-let ((selection (gui-get-selection 'PRIMARY 'UTF8_STRING)))
+           (gui-backend-set-selection 'PRIMARY "")
+           (insert selection))))
+    (when (and (eq major-mode 'org-mode)
+               (emacs-everywhere-markdown-p)
+               (executable-find "pandoc"))
+      (apply #'call-process-region
+             (point-min) (point-max) "pandoc" t t t
+             emacs-everywhere-pandoc-md-args)
+      (deactivate-mark) (goto-char (point-max)))
+    (cond ((bound-and-true-p evil-local-mode) (evil-insert-state))))
+
+  (setq emacs-everywhere-init-hooks
+        (mapcar (lambda (h) (if (eq h 'emacs-everywhere-insert-selection)
+                                #'my/emacs-everywhere-insert-selection h))
+                emacs-everywhere-init-hooks)))
+
+;;; TUI Clipboard — OSC 52 clipboard support for terminal Emacs
 (setq xterm-extra-capabilities '(getSelection setSelection modifyOtherKeys))
-
-;;;; Final Notes (Doom Emacs Template Comments)
-;;
-;; Remember:
-;; - `load!' for loading external *.el files relative to this one
-;; - `use-package!' for configuring packages
-;; - `after!' for running code after a package has loaded
-;; - `add-load-path!' for adding directories to the `load-path`, relative to
-;;   this file. Emacs searches the `load-path' when you load packages with
-;;   `require' or `use-package'.
-;; - `map!' for binding new keys
-;;
-;; To get information about any of these functions/macros, move the cursor over
-;; the highlighted symbol at press 'K' (non-evil users must press 'C-c c k').
-;; Alternatively, use `C-h o' to look up a symbol (functions, variables, faces,
-;; etc), or 'gd' (or 'C-c c d') to jump to definitions.

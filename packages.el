@@ -64,3 +64,7 @@
 (package! code-cells)
 
 (package! exec-path-from-shell)
+
+(package! pacfiles-mode)
+
+(package! ox-gfm)
