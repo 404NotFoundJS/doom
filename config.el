@@ -70,7 +70,79 @@
 
 (after! org
   (setq org-preview-latex-default-process 'dvisvgm
-        org-startup-with-latex-preview t))
+        org-startup-with-latex-preview t)
+
+  ;; Agenda sources
+  (setq org-agenda-files (list org-directory))
+
+  ;; TODO workflow
+  (setq org-todo-keywords
+        '((sequence "TODO(t)" "NEXT(n)" "WAIT(w@)" "|" "DONE(d!)" "KILL(k@)")
+          (sequence "APPLY(a)" "APPLIED(A)" "INTERVIEW(i)" "OFFER(o)" "|" "ACCEPT(c)" "REJECT(r)")))
+
+  (setq org-todo-keyword-faces
+        '(("NEXT"      . (:foreground "#fabd2f" :weight bold))
+          ("WAIT"      . (:foreground "#83a598" :weight bold))
+          ("KILL"      . (:foreground "#928374" :weight bold))
+          ("APPLY"     . (:foreground "#d3869b" :weight bold))
+          ("APPLIED"   . (:foreground "#fe8019" :weight bold))
+          ("INTERVIEW" . (:foreground "#fabd2f" :weight bold))
+          ("OFFER"     . (:foreground "#b8bb26" :weight bold))
+          ("REJECT"    . (:foreground "#928374" :weight bold))))
+
+  ;; Log DONE timestamps
+  (setq org-log-done 'time
+        org-log-into-drawer t)
+
+  ;; Tags
+  (setq org-tag-alist
+        '((:startgroup) ("@school" . ?s) ("@job" . ?j) ("@personal" . ?p) (:endgroup)
+          ("deadline" . ?d) ("errand" . ?e) ("phone" . ?h) ("email" . ?m)))
+
+  ;; Refile into any file heading (up to 3 levels deep)
+  (setq org-refile-targets '((org-agenda-files :maxlevel . 3))
+        org-refile-use-outline-path 'file
+        org-outline-path-complete-in-steps nil)
+
+  ;; School capture: prompts to pick a top-level heading from school.org
+  (defun my/org-capture-school-class ()
+    "Move point to end of a user-chosen top-level heading in school.org."
+    (let ((buf (org-capture-target-buffer "school.org")))
+      (set-buffer buf)
+      (goto-char (point-min))
+      (let (headings)
+        (while (re-search-forward "^\\* \\(.+\\)" nil t)
+          (push (match-string-no-properties 1) headings))
+        (setq headings (nreverse headings))
+        (let ((choice (completing-read "Class: " headings nil t)))
+          (goto-char (point-min))
+          (re-search-forward (format "^\\* %s" (regexp-quote choice)))
+          (org-end-of-subtree t)))))
+
+  ;; Capture templates
+  (setq org-capture-templates
+        '(("s" "School task" entry (function my/org-capture-school-class)
+           "* TODO %?\nDEADLINE: %^{Deadline}t" :empty-lines 0)
+          ("p" "Personal" entry (file+headline "personal.org" "Tasks")
+           "* TODO %?\n" :empty-lines 0)
+          ("j" "Job Application" entry (file+headline "jobs.org" "Applications")
+           "* APPLY %? :@job:\n:PROPERTIES:\n:COMPANY:  \n:ROLE:     \n:URL:      \n:APPLIED:  %U\n:END:\n" :empty-lines 0)
+          ("n" "Note" entry (file "inbox.org")
+           "* %?\n%U\n" :empty-lines 0)))
+
+  ;; Agenda views
+  (setq org-agenda-custom-commands
+        '(("d" "Dashboard"
+           ((agenda "" ((org-agenda-span 7)
+                        (org-deadline-warning-days 7)))
+            (todo "NEXT" ((org-agenda-overriding-header "Up Next")))
+            (todo "WAIT" ((org-agenda-overriding-header "Waiting On")))
+            (todo "APPLIED" ((org-agenda-overriding-header "Pending Applications")))))
+          ("j" "Job Search"
+           ((todo "APPLY" ((org-agenda-overriding-header "To Apply")))
+            (todo "APPLIED" ((org-agenda-overriding-header "Applied")))
+            (todo "INTERVIEW" ((org-agenda-overriding-header "Interviews")))
+            (todo "OFFER" ((org-agenda-overriding-header "Offers"))))))))
 
 ;; Fixed-pitch faces for code/tables in variable-pitch org buffers
 (custom-theme-set-faces
@@ -173,7 +245,7 @@
 ;;;; GPTel — Gemini backend with auth-source API key
 (after! gptel
   (setq
-   gptel-model 'gemini-pro-latest
+   gptel-model 'gemini-flash-lite-latest
    gptel-backend (gptel-make-gemini "Gemini"
                    :key (lambda ()
                           (require 'auth-source)
