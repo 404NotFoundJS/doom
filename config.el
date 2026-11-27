@@ -5,11 +5,6 @@
       user-mail-address "jeremyshijj@proton.me")
 
 ;;;; Environment Setup
-;; Load shell env vars into daemon (PATH, etc.)
-(after! exec-path-from-shell
-  (when (daemonp)
-    (exec-path-from-shell-initialize)))
-
 ;; Force POSIX shell for compatibility
 (setq shell-file-name (executable-find "bash"))
 
@@ -172,9 +167,6 @@
  '(org-block-begin-line ((t (:inherit (shadow fixed-pitch)))))
  '(org-block-end-line ((t (:inherit (shadow fixed-pitch))))))
 
-(org-babel-do-load-languages 'org-babel-load-languages
-                             '((prolog . t)))
-
 ;; Syntax-highlighted LaTeX export via engrave-faces
 (use-package! engrave-faces-latex
   :after ox-latex)
@@ -190,7 +182,10 @@
       (auto-fill-mode t))))
 
 ;;; Python — use yapf instead of LSP formatter
-(setq-hook! 'python-mode-hook +format-with-lsp-mode nil)
+;; Set `+format-with' rather than toggling `+format-with-lsp-mode': Doom turns
+;; that mode back on when the language server starts unless `+format-with' is
+;; set. python-base-mode-hook covers python-ts-mode (+tree-sitter) as well.
+(setq-hook! 'python-base-mode-hook +format-with 'yapf)
 (with-eval-after-load 'python
   (setq-default python-indent-offset 2)
   (set-formatter! 'yapf '("yapf"
@@ -204,52 +199,11 @@
    (make-lsp-client :new-connection (lsp-stdio-connection "jdtls")
                     :activation-fn (lsp-activate-on "java")
                     :server-id 'jdtls)))
-(after! java
-  +format-with-lsp-mode)
-
-;;; OCaml — opam site-lisp for tuareg/merlin
-(add-to-list 'load-path "/home/jeremy/.opam/default/share/emacs/site-lisp")
-
-;;; LaTeX — reset mode remaps to fix AUCTeX conflicts
-(setq major-mode-remap-alist major-mode-remap-defaults)
 
 ;;;; LSP
+;; Doom's :tools lsp already builds lsp-mode with plists and raises
+;; `read-process-output-max' while a server runs.
 (setq lsp-headerline-breadcrumb-enable t)
-;; Performance: plists and larger read buffer for lsp-mode
-(setenv "LSP_USE_PLISTS" "true")
-(setq read-process-output-max (* 1024 1024))
-
-;;; LSP Booster — emacs-lsp-booster intercepts JSON for faster parsing
-(defun lsp-booster--advice-json-parse (old-fn &rest args)
-  "Try to parse bytecode instead of json."
-  (or
-   (when (equal (following-char) ?#)
-     (let ((bytecode (read (current-buffer))))
-       (when (byte-code-function-p bytecode)
-         (funcall bytecode))))
-   (apply old-fn args)))
-(advice-add (if (progn (require 'json)
-                       (fboundp 'json-parse-buffer))
-                'json-parse-buffer
-              'json-read)
-            :around
-            #'lsp-booster--advice-json-parse)
-
-(defun lsp-booster--advice-final-command (old-fn cmd &optional test?)
-  "Prepend emacs-lsp-booster command to lsp CMD."
-  (let ((orig-result (funcall old-fn cmd test?)))
-    (if (and (not test?)
-             (not (file-remote-p default-directory))
-             lsp-use-plists
-             (not (functionp 'json-rpc-connection))
-             (executable-find "emacs-lsp-booster"))
-        (progn
-          (when-let ((command-from-exec-path (executable-find (car orig-result))))
-            (setcar orig-result command-from-exec-path))
-          (message "Using emacs-lsp-booster for %s!" orig-result)
-          (cons "emacs-lsp-booster" orig-result))
-      orig-result)))
-(advice-add 'lsp-resolve-final-command :around #'lsp-booster--advice-final-command)
 
 ;;;; GPTel — Gemini backend with auth-source API key
 (after! gptel
@@ -347,7 +301,7 @@ existed, or outlived a niri restart, and either leaves a stale value."
                         :info-function my-emacs-everywhere/app-info-niri)
                       '((wayland . umbriel)
                         :copy-command ("sh" "-c" "wl-copy < %f")
-                        :focus-command ("umbriel" "msg" "window-focus:%w")
+                        :focus-command ("umbriel" "msg" "window-focus" "%w")
                         :info-function my-emacs-everywhere/app-info-umbriel))))
 
   ;; Don't spell-check on entry. `flyspell-buffer' hands the region to aspell and

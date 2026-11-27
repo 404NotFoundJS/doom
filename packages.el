@@ -59,11 +59,7 @@
 
 (package! org-fragtog)
 
-(package! jupyter)
-
 (package! code-cells)
-
-(package! exec-path-from-shell)
 
 (package! pacfiles-mode)
 
