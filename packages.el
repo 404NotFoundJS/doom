@@ -67,4 +67,6 @@
 
 (package! pacfiles-mode)
 
+(package! kdl-mode)
+
 (package! ox-gfm)

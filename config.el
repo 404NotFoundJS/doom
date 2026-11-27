@@ -51,6 +51,12 @@
 
 ;; Evil in minibuffer (e.g. for ex commands)
 (setq evil-want-minibuffer t)
+;; Emacs 31 reuses minibuffers and kills their buffer-local variables on
+;; re-entry, wiping the `insert' default that `evil-local-mode' sets for
+;; minibuffers -- so every minibuffer after the first opened in normal state.
+;; https://github.com/emacs-evil/evil/issues/2034 (still open, 2026-09)
+(put 'evil-default-state 'permanent-local t)
+(put 'evil-echo-state 'permanent-local t)
 ;; SVG backend for sharper PDF rendering
 (setq doc-view-mupdf-use-svg t)
 (setq treemacs-git-mode 'deferred)
@@ -93,6 +99,9 @@
   ;; Log DONE timestamps
   (setq org-log-done 'time
         org-log-into-drawer t)
+
+  ;; Statistics cookies count nested checkboxes recursively
+  (setq org-checkbox-hierarchical-statistics nil)
 
   ;; Tags
   (setq org-tag-alist
@@ -182,7 +191,7 @@
 
 ;;; Python — use yapf instead of LSP formatter
 (setq-hook! 'python-mode-hook +format-with-lsp-mode nil)
-(after! python
+(with-eval-after-load 'python
   (setq-default python-indent-offset 2)
   (set-formatter! 'yapf '("yapf"
                           "--style={based_on_style: pep8, indent_width: 2}")
@@ -260,7 +269,7 @@
 ;; Apheleia: run formatters locally even for remote files
 (setq apheleia-remote-algorithm 'local)
 
-;;; Emacs Everywhere (Niri/Wayland)
+;;; Emacs Everywhere (Wayland: Umbriel, Niri)
 (after! emacs-everywhere
   (require 'ox-gfm)
 
@@ -271,43 +280,93 @@
           (height . 60)))
 
   ;; Niri IPC
-  (defun my-emacs-everywhere/update-niri-socket ()
-    "Find and set NIRI_SOCKET (changes between sessions)."
-    (let* ((rundir (format "/run/user/%d/" (user-uid)))
-           (sockets (when (file-directory-p rundir)
-                      (directory-files rundir nil "^niri.*sock$" t)))
-           (socket-file (when (consp sockets) (concat rundir (car sockets)))))
-      (if socket-file
-          (setenv "NIRI_SOCKET" socket-file)
-        (message "[emacs-everywhere] Could not find an active niri socket"))))
+  (defun my-emacs-everywhere/niri-socket ()
+    "Return the IPC socket path of the running niri, or nil.
+The socket name embeds niri's PID, so it changes between sessions.
+Prefer one whose PID is still alive; fall back to the newest."
+    (let ((sockets (let ((rundir (format "/run/user/%d/" (user-uid))))
+                     (and (file-directory-p rundir)
+                          (directory-files rundir t "\\`niri\\..*\\.sock\\'" t)))))
+      (or (seq-find (lambda (sock)
+                      (and (string-match "\\.\\([0-9]+\\)\\.sock\\'" sock)
+                           (file-directory-p (concat "/proc/" (match-string 1 sock)))))
+                    sockets)
+          (car (sort sockets #'file-newer-than-file-p)))))
 
-  (defun emacs-everywhere--app-info-linux-niri ()
+  (defun my-emacs-everywhere/update-niri-socket ()
+    "Point NIRI_SOCKET at the running niri.
+Re-resolved on every invocation: the daemon may have started before niri
+existed, or outlived a niri restart, and either leaves a stale value."
+    (if-let* ((socket (my-emacs-everywhere/niri-socket)))
+        (setenv "NIRI_SOCKET" socket)
+      (message "[emacs-everywhere] Could not find an active niri socket")))
+
+  (defun my-emacs-everywhere/app-info-niri ()
     "Return info on the focused window via niri IPC."
     (require 'json)
     (my-emacs-everywhere/update-niri-socket)
-    (let* ((json-raw (emacs-everywhere--call "niri" "msg" "-j" "focused-window"))
-           (is-err (string-prefix-p "Error" json-raw)))
-      (if is-err
-          (error "[emacs-everywhere] %s (NIRI_SOCKET=%s)" json-raw (getenv "NIRI_SOCKET"))
-        (let-alist (json-read-from-string json-raw)
+    (let ((json-raw (emacs-everywhere--call "niri" "msg" "-j" "focused-window")))
+      (when (string-prefix-p "Error" json-raw)
+        (error "[emacs-everywhere] %s (NIRI_SOCKET=%s)" json-raw (getenv "NIRI_SOCKET")))
+      (let-alist (json-read-from-string json-raw)
+        (make-emacs-everywhere-app
+         :id (if (numberp .id) (number-to-string .id) .id)
+         :class .app_id :title .title :geometry nil))))
+
+  ;; Umbriel IPC. No socket to resolve: the CLI finds the compositor itself.
+  (defun my-emacs-everywhere/app-info-umbriel ()
+    "Return info on the active window via Umbriel IPC.
+`umbriel windows' marks one window per workspace as focused, so match on
+`active' instead -- exactly one window carries it."
+    (require 'json)
+    (let ((json-raw (emacs-everywhere--call "umbriel" "windows" "--json")))
+      (when (string-prefix-p "Error" json-raw)
+        (error "[emacs-everywhere] %s" json-raw))
+      (let ((window (seq-find (lambda (w) (eq t (alist-get 'active w)))
+                              (append (json-read-from-string json-raw) nil))))
+        (unless window
+          (error "[emacs-everywhere] No active window reported by umbriel"))
+        (let-alist window
           (make-emacs-everywhere-app
            :id (if (numberp .id) (number-to-string .id) .id)
            :class .app_id :title .title :geometry nil)))))
 
+  ;; `:app everywhere' registers its own (wayland . niri) entry, and later
+  ;; matches win in `emacs-everywhere--configure-system' -- so drop any other
+  ;; entry for our compositors and keep ours last.  Idempotent, unlike a plain
+  ;; `append'.  Both stay registered: which one applies follows
+  ;; XDG_CURRENT_DESKTOP, so booting the niri session still works.
   (setq emacs-everywhere-system-configs
-        (append emacs-everywhere-system-configs
-                '(((wayland . niri)
-                   :copy-command ("sh" "-c" "wl-copy < %f")
-                   :focus-command ("niri" "msg" "action" "focus-window" "--id" "%w")
-                   :info-function emacs-everywhere--app-info-linux-niri))))
+        (append (seq-remove (lambda (conf)
+                              (member (car conf) '((wayland . niri)
+                                                   (wayland . umbriel))))
+                            emacs-everywhere-system-configs)
+                (list '((wayland . niri)
+                        :copy-command ("sh" "-c" "wl-copy < %f")
+                        :focus-command ("niri" "msg" "action" "focus-window" "--id" "%w")
+                        :info-function my-emacs-everywhere/app-info-niri)
+                      '((wayland . umbriel)
+                        :copy-command ("sh" "-c" "wl-copy < %f")
+                        :focus-command ("umbriel" "msg" "window-focus:%w")
+                        :info-function my-emacs-everywhere/app-info-umbriel))))
+
+  ;; Don't spell-check on entry. `flyspell-buffer' hands the region to aspell and
+  ;; deadlocks in pselect(), wedging the entire daemon -- emacsclient can't even
+  ;; reach it, so the only recovery is killing emacs. Two gdb backtraces on
+  ;; 2026-08-09 both landed in:
+  ;;   emacs-everywhere-init-spell-check -> flyspell-buffer -> flyspell-large-region
+  ;; Rebinding `flyspell-large-region' to nil for these buffers did not take, so
+  ;; drop the hook instead. flyspell-mode still works if enabled by hand.
+  (remove-hook 'emacs-everywhere-init-hooks #'emacs-everywhere-init-spell-check)
 
   ;; ZZ: call finish directly (evil-save-and-close destroys frame before paste)
   (map! :map emacs-everywhere-mode-map :n "ZZ" #'emacs-everywhere-finish)
 
-  ;; Paste: sleep for async focus transfer before wtype fires
-  (defadvice! my/emacs-everywhere-niri-paste-a (&rest _)
+  ;; Paste: sleep for async focus transfer before wtype fires.
+  ;; Keyed on the compositor, not the desktop: niri and Umbriel both need it.
+  (defadvice! my/emacs-everywhere-wayland-paste-a (&rest _)
     :after #'emacs-everywhere--configure-system
-    (when (equal (emacs-everywhere--system-compositor) '(wayland . niri))
+    (when (eq (car (emacs-everywhere--system-compositor)) 'wayland)
       (setq emacs-everywhere--paste-command
             '("sh" "-c" "sleep 0.15 && wtype -M ctrl -k v -m ctrl"))))
 
@@ -328,7 +387,7 @@
   (defadvice! my/emacs-everywhere-grab-input-a (oldfn &rest args)
     :around #'emacs-everywhere
     (setq my/emacs-everywhere--grabbed-text nil)
-    (when (equal (emacs-everywhere--system-compositor) '(wayland . niri))
+    (when (eq (car (emacs-everywhere--system-compositor)) 'wayland)
       (let ((saved (with-temp-buffer
                      (when (zerop (call-process "wl-paste" nil '(t nil) nil "--no-newline"))
                        (buffer-string)))))
