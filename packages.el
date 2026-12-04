@@ -66,3 +66,9 @@
 (package! kdl-mode)
 
 (package! ox-gfm)
+
+;; agent-shell: Claude Code and Codex in Emacs buffers over ACP. The adapters
+;; (claude-agent-acp, codex-acp) come from the AUR.
+(package! shell-maker)
+(package! acp)
+(package! agent-shell)

@@ -208,7 +208,7 @@
 ;;;; GPTel — Gemini backend with auth-source API key
 (after! gptel
   (setq
-   gptel-model 'gemini-flash-lite-latest
+   gptel-model 'gemini-flash-latest
    gptel-backend (gptel-make-gemini "Gemini"
                    :key (lambda ()
                           (require 'auth-source)
@@ -217,6 +217,39 @@
                    :stream t)
    gptel-default-mode 'org-mode
    gptel-include-reasoning nil))
+
+;;;; agent-shell — Claude Code and Codex over ACP
+;; The adapters come from the AUR (claude-agent-acp, codex-acp). They read the
+;; usual ~/.claude and ~/.codex config, so logins, settings and hooks carry over.
+(use-package! agent-shell
+  :defer t
+  :init
+  (map! :leader :desc "Agent shell" "o c" #'agent-shell)
+  :config
+  ;; Offer only the agents I use when starting a shell.
+  (setq agent-shell-agent-configs
+        (list (agent-shell-anthropic-make-claude-code-config)
+              (agent-shell-openai-make-codex-config)))
+  ;; On resume, show the last exchange instead of only the session title
+  ;; ('full replays everything; slow on long sessions).
+  (setq agent-shell-session-restore-verbosity 'last)
+  ;; C-c C-c stops the turn at once, like Esc in the CLI.
+  (setq agent-shell-confirm-interrupt nil)
+  ;; Shift+RET adds a line in insert state, as in the Claude Code TUI.
+  (map! :map agent-shell-mode-map :i "S-<return>" #'newline)
+  ;; Steer a busy turn (Claude stops and takes the new prompt) without Alt:
+  ;; C-RET instead of M-RET, here and in the compose buffer. Overrides Doom's
+  ;; C-RET (newline-below) in these buffers only.
+  (map! :map agent-shell-mode-map :ni "C-<return>" #'agent-shell-submit-override
+        :map agent-shell-viewport-edit-mode-map :ni "C-<return>" #'agent-shell-viewport-compose-send-override)
+  ;; C-o unfolds every tool call (full command and output), thought and message
+  ;; at once, and folds them back, like Ctrl+O in the Claude Code CLI. Shadows
+  ;; evil's C-o (jump back / one normal command) in agent shells only.
+  (map! :map agent-shell-mode-map :ni "C-o" #'agent-shell-ui-toggle-all-fragments)
+  ;; Proposed-edit diffs take one-key answers (y accept, C-c C-c reject, q
+  ;; close); in normal state evil would take y and q, so start them in Emacs
+  ;; state (C-z switches back).
+  (set-evil-initial-state! 'agent-shell-diff-mode 'emacs))
 
 ;;;; External Tools
 
