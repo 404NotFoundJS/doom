@@ -205,19 +205,6 @@
 ;; `read-process-output-max' while a server runs.
 (setq lsp-headerline-breadcrumb-enable t)
 
-;;;; GPTel — Gemini backend with auth-source API key
-(after! gptel
-  (setq
-   gptel-model 'gemini-flash-latest
-   gptel-backend (gptel-make-gemini "Gemini"
-                   :key (lambda ()
-                          (require 'auth-source)
-                          (let ((secret (plist-get (car (auth-source-search :host "generativelanguage.googleapis.com" :user "apikey" :max 1)) :secret)))
-                            (if (functionp secret) (funcall secret) secret)))
-                   :stream t)
-   gptel-default-mode 'org-mode
-   gptel-include-reasoning nil))
-
 ;;;; agent-shell — Claude Code and Codex over ACP
 ;; The adapters come from the AUR (claude-agent-acp, codex-acp). They read the
 ;; usual ~/.claude and ~/.codex config, so logins, settings and hooks carry over.
@@ -242,14 +229,192 @@
   ;; C-RET (newline-below) in these buffers only.
   (map! :map agent-shell-mode-map :ni "C-<return>" #'agent-shell-submit-override
         :map agent-shell-viewport-edit-mode-map :ni "C-<return>" #'agent-shell-viewport-compose-send-override)
-  ;; C-o unfolds every tool call (full command and output), thought and message
-  ;; at once, and folds them back, like Ctrl+O in the Claude Code CLI. Shadows
-  ;; evil's C-o (jump back / one normal command) in agent shells only.
-  (map! :map agent-shell-mode-map :ni "C-o" #'agent-shell-ui-toggle-all-fragments)
+  ;; C-o unfolds every tool call (full command and output) and thought in the
+  ;; latest response, or folds them back, like Ctrl+O in the Claude Code CLI.
+  ;; agent-shell's own toggle-all walks the whole buffer, which is slow in long
+  ;; sessions. Shadows evil's C-o (jump back / one normal command) in agent
+  ;; shells only.
+  (defun +agent-shell-toggle-latest-response ()
+    "Unfold everything in the latest response, or fold it all if nothing is folded."
+    (interactive)
+    (let* ((start (or (and comint-last-input-start
+                           (marker-position comint-last-input-start))
+                      (point-min)))
+           (each-fold
+            (lambda (fn)
+              ;; Call FN with point on each fold in the response. Unfolding
+              ;; can change the fold's text, so its end is looked up again
+              ;; afterwards; reusing the end found before (as
+              ;; agent-shell-ui-toggle-all-fragments does) skipped folds.
+              (save-excursion
+                (goto-char start)
+                (let (match seen)
+                  (while (setq match (text-property-search-forward
+                                      'agent-shell-ui-state nil
+                                      (lambda (_ state) (and state (map-elt state :navigatable)))
+                                      t))
+                    (let* ((pos (prop-match-beginning match))
+                           (id (map-elt (get-text-property pos 'agent-shell-ui-state)
+                                        :qualified-id)))
+                      (unless (member id seen)
+                        (push id seen)
+                        (goto-char pos)
+                        (funcall fn))
+                      (goto-char (next-single-property-change
+                                  pos 'agent-shell-ui-state nil (point-max)))))))))
+           (folded-p (lambda ()
+                       (map-elt (get-text-property (point) 'agent-shell-ui-state) :collapsed)))
+           (fold t))
+      (funcall each-fold (lambda () (when (funcall folded-p) (setq fold nil))))
+      (funcall each-fold (lambda ()
+                           (unless (eq fold (and (funcall folded-p) t))
+                             (agent-shell-ui--toggle-fragment-at-point))))))
+  (map! :map agent-shell-mode-map :ni "C-o" #'+agent-shell-toggle-latest-response)
   ;; Proposed-edit diffs take one-key answers (y accept, C-c C-c reject, q
   ;; close); in normal state evil would take y and q, so start them in Emacs
   ;; state (C-z switches back).
   (set-evil-initial-state! 'agent-shell-diff-mode 'emacs))
+
+;;;; Commit messages from Claude Code
+;; `c g' in magit's commit menu has Claude write the message from the staged
+;; diff; `SPC m g' does the same inside a commit buffer. It calls the Claude
+;; Code CLI, so it uses that login. (:tools llm is off; its gptel-magit used
+;; the same key.) Messages follow Linux kernel style.
+
+(defvar +magit-claude-commit-prompt
+  "You write git commit messages in Linux kernel style, as described in the \
+kernel's Documentation/process/submitting-patches.rst. The user sends recent \
+commit subjects for the changed files and a diff. Write one commit message for \
+the diff.
+
+Subject line:
+- Format: `subsystem: Summary phrase'. The prefix names the area the change \
+touches, in lowercase, taken from the path or component, for example `mm:', \
+`drm/amdgpu:' or `agent-shell:'. Reuse a prefix from the recent subjects when \
+one fits.
+- Never use a Conventional Commits type such as feat:, fix:, chore: or \
+refactor: as the prefix, even if the recent subjects do.
+- Summary phrase: imperative mood (`Fix', `Add'; not `Fixed', `Adds'), first \
+letter capitalized, no trailing period.
+- At most 72 characters in total; shorter is better.
+
+Body:
+- A blank line after the subject, then plain prose wrapped at 72 characters. \
+No Markdown and no headings. A short list with `- ' items is fine when the \
+change has several independent parts.
+- Say first what problem or need the change answers, then what the change \
+does about it. Use imperative mood (`Make X do Y'), never `This patch' or `I'.
+- State only motives the diff makes evident. Do not invent reasons, bug \
+reports or test results. If the diff shows no motive, describe the behavior \
+before and after.
+- Keep it as short as the change allows. A trivial change such as a typo fix \
+or a version bump needs no body.
+
+Do not add trailers such as Signed-off-by, Fixes, Reviewed-by or \
+Co-authored-by; the committer adds those.
+
+Reply with the commit message only: no code fences, no commentary."
+  "System prompt for `+magit--claude-commit-message'.")
+
+;; Sonnet doesn't reliably wrap the body, so do it here.
+(defun +magit--fill-commit-message (text)
+  "Wrap the body paragraphs of commit message TEXT that run past 72 columns.
+Paragraphs that already fit are left as written, so indented excerpts
+such as commands or log output survive."
+  (with-temp-buffer
+    (insert text)
+    (text-mode)
+    (setq fill-column 72)
+    ;; Each `- ' item is its own paragraph, even without blank lines between.
+    (setq-local paragraph-start "[ \t]*$\\|[ \t]*[-*] ")
+    (goto-char (point-min))
+    (forward-line 1)                    ; the subject stays on one line
+    (while (not (eobp))
+      (when (> (- (line-end-position) (line-beginning-position)) fill-column)
+        (fill-paragraph))
+      (forward-line 1))
+    (buffer-string)))
+
+(defun +magit--claude-commit-message (callback &optional all)
+  "Ask Claude for a commit message and call CALLBACK with it.
+The message covers the staged changes, or every change to tracked files
+when ALL is non-nil (as `git commit --all' would commit)."
+  (let* ((range (if all "HEAD" "--cached"))
+         (diff (magit-git-output "diff" range))
+         ;; Kernel practice: take the subsystem prefix from the history of
+         ;; the files being changed.
+         (subjects (apply #'magit-git-output "log" "--format=%s" "-15" "--"
+                          (magit-git-lines "diff" "--name-only" range)))
+         (limit 200000)
+         (out (generate-new-buffer " *claude-commit*"))
+         (err (generate-new-buffer " *claude-commit-stderr*")))
+    (when (string-empty-p diff)
+      (user-error (if all "No changes to commit" "Nothing is staged")))
+    (message "Claude is writing the commit message...")
+    (let ((proc
+           (make-process
+            :name "claude-commit" :buffer out :stderr err :noquery t
+            :connection-type 'pipe
+            ;; A plain completion: no tools, hooks or MCP servers, and no
+            ;; session saved to ~/.claude.
+            :command (list "claude" "-p" "--model" "sonnet" "--effort" "low"
+                           "--tools" "" "--strict-mcp-config"
+                           "--no-session-persistence"
+                           "--settings" "{\"disableAllHooks\":true}"
+                           "--system-prompt" +magit-claude-commit-prompt)
+            :sentinel
+            (lambda (proc _event)
+              (unless (process-live-p proc)
+                (let ((text (with-current-buffer out (string-trim (buffer-string))))
+                      (errors (with-current-buffer err (string-trim (buffer-string)))))
+                  (kill-buffer out)
+                  (kill-buffer err)
+                  (if (and (zerop (process-exit-status proc))
+                           (not (string-empty-p text)))
+                      (funcall callback (+magit--fill-commit-message text))
+                    (message "Claude commit message failed: %s"
+                             (if (string-empty-p errors) text errors)))))))))
+      (process-send-string
+       proc (concat "Recent commit subjects for the changed files:\n" subjects
+                    "\nDiff:\n"
+                    (if (> (length diff) limit)
+                        (concat (substring diff 0 limit) "\n[diff truncated]")
+                      diff)))
+      (process-send-eof proc))))
+
+(defun +magit/claude-commit (&optional args)
+  "Start a commit whose message Claude wrote from the staged diff.
+ARGS are the commit menu's arguments. The message opens for editing."
+  (interactive (list (magit-commit-arguments)))
+  (let ((directory default-directory))
+    (+magit--claude-commit-message
+     (lambda (text)
+       (let ((default-directory directory))
+         (magit-commit-create (append args (list "--message" text "--edit")))))
+     (member "--all" args))))
+
+(defun +magit/claude-commit-message ()
+  "Have Claude write the message for the commit being edited."
+  (interactive)
+  (let ((buffer (or (magit-commit-message-buffer)
+                    (user-error "No commit message is being edited"))))
+    (+magit--claude-commit-message
+     (lambda (text)
+       (when (buffer-live-p buffer)
+         (with-current-buffer buffer
+           (save-excursion
+             (goto-char (point-min))
+             (insert text))))))))
+
+;; Kernel subjects carry a subsystem prefix and run up to about 72 characters;
+;; Doom's limit of 50 would flag most of them.
+(after! git-commit
+  (setq git-commit-summary-max-length 72))
+
+(after! magit
+  (transient-append-suffix 'magit-commit #'magit-commit-create
+    '("g" "Commit, message by Claude" +magit/claude-commit))
+  (map! :map git-commit-mode-map :localleader "g" #'+magit/claude-commit-message))
 
 ;;;; External Tools
 
