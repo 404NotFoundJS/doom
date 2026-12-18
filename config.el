@@ -10,6 +10,19 @@
 
 ;;;; Appearance
 (setq doom-theme 'gruvbox-dark-soft)
+;; As a daemon, Doom loads the theme only when the first frame opens, so that
+;; frame is first drawn in Emacs's default faces. Load the theme before any
+;; frame exists instead, so every frame is created already themed.
+(when (daemonp)
+  (add-hook 'doom-after-init-hook #'doom-init-theme-h)
+  (add-hook! 'server-after-make-frame-hook :depth -90
+    (defun +theme-refresh-on-first-frame-h ()
+      "Rerun the theme hooks that read colors off a frame, now that one exists."
+      (remove-hook 'server-after-make-frame-hook #'+theme-refresh-on-first-frame-h)
+      ;; Evil has already painted this frame's cursor with the color it read
+      ;; from the daemon's terminal frame; go back to the theme's.
+      (face-spec-recalc 'cursor (selected-frame))
+      (doom-run-hooks 'doom-load-theme-hook))))
 
 (setq doom-font (font-spec :family "Aporetic Serif Mono" :size 16)
       doom-variable-pitch-font (font-spec :family "Aporetic Sans" :size 16))
@@ -30,6 +43,12 @@
 (setq doom-themes-treemacs-theme "doom-colors")
 
 ;;;; Core Editor
+;; Doom (8f3d0d4b, 2026-12-03) turns GTK's input-method context off to speed
+;; up the first frame. That also disables everything it provides: fcitx5 input
+;; and Ctrl+Shift+U Unicode entry.
+(when (boundp 'pgtk-use-im-context-on-new-connection)
+  (setq pgtk-use-im-context-on-new-connection t))
+
 (setq display-line-numbers-type t)
 
 (setq display-time-format "%k:%M %D"
@@ -43,6 +62,10 @@
 
 (setq-default tab-width 2
               c-default-style "gnu")
+
+(after! gdscript-mode
+  (setq gdscript-tab-width 2
+        gdscript-indent-offset 2))
 
 ;; Evil in minibuffer (e.g. for ex commands)
 (setq evil-want-minibuffer t)
@@ -217,9 +240,174 @@
   (setq agent-shell-agent-configs
         (list (agent-shell-anthropic-make-claude-code-config)
               (agent-shell-openai-make-codex-config)))
-  ;; On resume, show the last exchange instead of only the session title
+  ;; On resume, show the last few exchanges instead of only the session title
   ;; ('full replays everything; slow on long sessions).
   (setq agent-shell-session-restore-verbosity 'last)
+  (defvar +agent-shell-restore-turns 3
+    "How many of the latest exchanges to show when a session is resumed.")
+  (defadvice! +agent-shell-restore-last-turns-a (turns)
+    "Make the `last' restore verbosity show `+agent-shell-restore-turns' exchanges.
+agent-shell has no setting for this and renders only the final turn, so hand it
+the latest turns joined into one."
+    :filter-return #'agent-shell--pop-pending-restore
+    (if (and turns (eq agent-shell-session-restore-verbosity 'last))
+        (append (butlast turns +agent-shell-restore-turns)
+                (list (apply #'append (last turns +agent-shell-restore-turns))))
+      turns))
+  ;; Keep text to 80 columns with real newlines. My input is auto-filled as I
+  ;; type. Claude's prose, list items and quotes are re-filled when a turn ends.
+  ;; Code blocks and tables are left as they are.
+  ;; Until a reply gets its newlines (while it streams, or when it arrives
+  ;; outside a turn, which has no event of its own) the display wraps it. That
+  ;; area has to be wider than the hard wrap by at least the deepest indent
+  ;; agent-shell adds (4, for code blocks), or it would re-wrap lines already
+  ;; filled to 80. It is wider still so that most code lines, which the display
+  ;; folds like any other, fit on one row.
+  (defvar +agent-shell-wrap-width 80
+    "Columns that agent-shell text is wrapped to, indentation included.")
+
+  (defvar +agent-shell-display-width 100
+    "Columns of the area that agent-shell text is displayed in.")
+
+  (defvar-local +agent-shell--filled-to nil
+    "Marker on the last reply line already filled, or nil before the first pass.")
+
+  (defun +agent-shell--fill-nobreak-p ()
+    "Non-nil where a line break would read as block markup or split a link."
+    (or (looking-at-p (rx (* (any " \t"))
+                          (or (seq (any "-+*") (any " \t"))
+                              (seq (+ digit) (any ".)") (any " \t"))
+                              (seq (+ "#") (any " \t"))
+                              (>= 3 (any "-=_*"))
+                              ">" "|" "```" "~~~")))
+        ;; The prefix put after a break inside a link would become part of it.
+        (let ((url (get-text-property (point) 'agent-shell-markdown-url)))
+          (and url
+               (> (point) (point-min))
+               (equal url (get-text-property (1- (point))
+                                             'agent-shell-markdown-url))))))
+
+  (defun +agent-shell--reply-line-p (bol)
+    "Non-nil when the line at BOL is part of one of Claude's replies."
+    (and (eq (get-text-property bol 'agent-shell-ui-section) 'body)
+         (string-suffix-p "agent_message_chunk"
+                          (format "%s" (map-elt (get-text-property bol 'agent-shell-ui-state)
+                                                :qualified-id)))))
+
+  (defun +agent-shell--fill-line (bol eol)
+    "Fill the line from BOL to EOL: one paragraph, list item or quote line."
+    (let* ((width (- +agent-shell-wrap-width
+                     (string-width (or (get-text-property bol 'line-prefix) ""))))
+           (prefix
+            (if (get-text-property bol 'agent-shell-markdown-blockquote-rendered)
+                ;; A quote's later lines repeat its "> ", copied with its
+                ;; properties so they draw the same bar.
+                (buffer-substring bol (min eol (+ bol 2)))
+              ;; A list item's later lines line up with its text, past the
+              ;; marker.
+              (save-excursion
+                (goto-char bol)
+                (when (looking-at (rx (* (any " \t"))
+                                      (? (or (not (any alnum space))
+                                             (seq (+ digit) (any ".)")))
+                                         (+ (any " \t")))))
+                  (make-string (string-width (match-string 0)) ?\s)))))
+           (text (buffer-substring bol eol)))
+      ;; Filled in a scratch buffer.  Chat mode's labels are overlays, and the
+      ;; one for my prompt covers text drawn as a turn ends or a session is
+      ;; restored, hiding it from the column functions filling relies on.
+      (when (> (string-width text) width)
+        (let ((filled (with-temp-buffer
+                        (insert text)
+                        (let ((fill-column width)
+                              (fill-prefix prefix))
+                          (fill-region-as-paragraph (point-min) (point-max) nil t))
+                        (buffer-string))))
+          (unless (string= filled text)
+            (goto-char bol)
+            (insert filled)
+            (delete-region (point) (+ (point) (length text))))))))
+
+  (defun +agent-shell-fill-replies (&optional start end)
+    "Hard-wrap the prose, list items and quotes of Claude's replies from START to END.
+Return the start of the last reply line seen, or nil when there was none."
+    (interactive)
+    (let ((inhibit-read-only t)
+          (buffer-undo-list t)
+          (sentence-end-double-space nil)
+          (fill-nobreak-predicate (cons #'+agent-shell--fill-nobreak-p
+                                        fill-nobreak-predicate))
+          (end (copy-marker (or end (point-max))))
+          raw-fence last-reply)
+      (save-excursion
+        (goto-char (or start (point-min)))
+        (beginning-of-line)
+        (while (< (point) end)
+          (let* ((bol (point))
+                 (eol (copy-marker (line-end-position)))
+                 (reply (+agent-shell--reply-line-p bol)))
+            (when reply
+              (setq last-reply bol))
+            (cond
+             ((not reply)
+              (setq raw-fence nil))
+             ;; A code block whose closing fence never arrived is still raw text.
+             ((looking-at-p (rx (* (any " \t")) (or "```" "~~~")))
+              (setq raw-fence (not raw-fence)))
+             ((or raw-fence
+                  (looking-at-p (rx (* (any " \t")) "|"))
+                  (get-text-property bol 'agent-shell-markdown-source-block-rendered)
+                  (get-text-property bol 'agent-shell-markdown-table-source)
+                  ;; A quote's bar is its ">" under a display property.  Anything
+                  ;; else drawn that way (an image, say) is left alone.
+                  (text-property-not-all
+                   (if (get-text-property bol 'agent-shell-markdown-blockquote-rendered)
+                       (min eol (1+ bol))
+                     bol)
+                   eol 'display nil)))
+             (t (+agent-shell--fill-line bol eol)))
+            (goto-char eol)
+            (set-marker eol nil)
+            (forward-line 1))))
+      (set-marker end nil)
+      last-reply))
+
+  (defun +agent-shell--fill-new (buffer)
+    "Fill the replies in BUFFER that came after the last ones filled.
+New replies are always added below the existing ones, so everything above
+`+agent-shell--filled-to' is done.  That holds for a reply that arrived
+outside a turn too, even with a message of mine sent after it."
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        ;; Never let a wrapping problem interrupt the end of a turn.
+        (with-demoted-errors "agent-shell wrap: %S"
+          (when-let* ((last (+agent-shell-fill-replies
+                             (and +agent-shell--filled-to
+                                  (marker-position +agent-shell--filled-to)))))
+            (if +agent-shell--filled-to
+                (set-marker +agent-shell--filled-to last)
+              (setq +agent-shell--filled-to (copy-marker last))))))))
+
+  (add-hook! 'agent-shell-mode-hook
+    (defun +agent-shell-wrap-h ()
+      ;; Break my own input with real newlines as I type past the width.
+      (setq-local fill-column +agent-shell-wrap-width)
+      (auto-fill-mode 1)
+      (setq-local visual-fill-column-width +agent-shell-display-width)
+      (visual-line-mode 1)
+      (visual-fill-column-mode 1)
+      ;; The shell's state, which holds its subscriptions, is created just
+      ;; after this hook runs.
+      (let ((buffer (current-buffer)))
+        (run-at-time
+         0 nil
+         (lambda ()
+           (when (and (buffer-live-p buffer)
+                      (buffer-local-value 'agent-shell--state buffer))
+             (dolist (event '(turn-complete session-restored))
+               (agent-shell-subscribe-to
+                :shell-buffer buffer :event event
+                :on-event (lambda (_) (+agent-shell--fill-new buffer))))))))))
   ;; C-c C-c stops the turn at once, like Esc in the CLI.
   (setq agent-shell-confirm-interrupt nil)
   ;; Shift+RET adds a line in insert state, as in the Claude Code TUI.
@@ -415,6 +603,26 @@ ARGS are the commit menu's arguments. The message opens for editing."
   (transient-append-suffix 'magit-commit #'magit-commit-create
     '("g" "Commit, message by Claude" +magit/claude-commit))
   (map! :map git-commit-mode-map :localleader "g" #'+magit/claude-commit-message))
+
+;;;; Closing frames
+;; posframe (vertico's completion pop-up, for one) creates a child frame that
+;; uses its parent's minibuffer, then moves the same child frame to whichever
+;; frame needs it next without updating that. Emacs won't close a frame whose
+;; minibuffer another frame still uses: "Attempt to delete a surrogate
+;; minibuffer frame". Before a frame closes, point such child frames at their
+;; current parent's minibuffer.
+(defadvice! +frame-release-minibuffer-a (&optional frame &rest _)
+  :before #'delete-frame
+  (let ((frame (or frame (selected-frame))))
+    (when (frame-live-p frame)
+      (dolist (other (frame-list))
+        (when-let* (((eq (window-frame (minibuffer-window other)) frame))
+                    ;; FRAME's own child frames are deleted along with it.
+                    ((not (or (eq other frame) (frame-ancestor-p frame other))))
+                    (parent (frame-parent other))
+                    (minibuffer (minibuffer-window parent))
+                    ((not (eq (window-frame minibuffer) frame))))
+          (set-frame-parameter other 'minibuffer minibuffer))))))
 
 ;;;; External Tools
 
